@@ -93,9 +93,22 @@ def checks(add, *, fast=False, source=None, server_dir=None):
         add("patch_chain", chain_check, "补齐配置搜索目录内缺少的 ZIP，修正 manifest 依赖链；不自动下载")
 
 
+def manifest_base(manifest):
+    """Prefer the manifest's own declared CDN baseline over a hardcoded one."""
+    import json
+
+    from wf.view.chain import VERSION
+    try:
+        data = json.loads(Path(manifest).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    value = data.get("cdn_version") if isinstance(data, dict) else None
+    return value if isinstance(value, str) and VERSION.fullmatch(value) else None
+
+
 def chain_check():
     from wf.view.config import view_config, view_options
-    from wf.view.chain import manifest_tip, resolve_chain
+    from wf.view.chain import compat_edges, manifest_tip, resolve_chain
     from wf.view.archive_index import index_zip_names
     from .source import default_chain_settings
     selected, options = view_options()
@@ -107,10 +120,12 @@ def chain_check():
     _, manifest, directories, extras = view_config(manifest=manifest,
         search_dirs=directories,
         manifests=options.get("manifests"), view_name=selected)
-    base = options.get("base_version", "1.4.131")
+    base = options.get("base_version") or manifest_base(manifest) or "1.4.131"
     tip = options.get("tip") or manifest_tip(manifest, directories, base, extras)
     edges = resolve_chain(manifest, directories, base, tip, extras)
+    compat = compat_edges(manifest, directories, base, tip, extras)
     wanted = {name for edge in edges for name in edge["names"]}
+    wanted.update(name for edge in compat for name in edge["names"])
     found = index_zip_names(directories, wanted)
     missing = sorted(wanted - found.keys())
     return ("fail" if missing else "ok", f"补丁链 {tip}: 需要 {len(wanted)} 个 ZIP，缺 {len(missing)} 个" +
